@@ -1,0 +1,26 @@
+# FORTRESS — Python dependencies
+#
+# Core (needed for the controller, HUD and biometrics):
+flask>=3.0
+opencv-contrib-python>=4.8      # cv2 incl. FaceDetectorYN, FaceRecognizerSF, QRCodeDetector
+numpy>=1.24
+requests>=2.31
+mediapipe>=0.10                 # palm hand-landmark detection
+onnxruntime>=1.16               # face anti-spoof (MiniFASNet)
+
+# Voice (NEXUS speech in + out):
+SpeechRecognition>=3.10
+sounddevice>=0.4
+pyttsx3>=2.90
+
+# Intrusion backup -> Recycle Bin (Windows restore):
+Send2Trash>=1.8
+
+# Optional — only if you want an ONLINE AI backend as well as the offline brain.
+# NEXUS works fully without any of these (nexus_brain.py).
+# google-genai>=1.0             # Gemini
+# openai>=1.0                   # OpenAI
+# (or run a local Ollama server — no package needed, just `requests`)
+#
+# Note: the offline NEXUS brain (nexus_brain.py) and the simulation / judge
+# mode (fortress_simulation.py) need only the Python standard library.
