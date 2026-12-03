@@ -327,6 +327,82 @@ def get_backup_events():
     return jsonify({"events": backup_events})
 
 
+# ============================================================
+# VIBRATION SENSOR — physical tamper / forced-entry detection
+#
+# A vibration sensor (e.g. SW-420 on an ESP32/Arduino, or a phone's
+# accelerometer) POSTs readings to /vibration. Two ways to report:
+#   {"level": 870}       an analog magnitude (0-1023 for an SW-420 AO pin)
+#   {"triggered": true}  a digital pulse (SW-420 DO pin crosses its pot level)
+# When the level is over VIBRATION_THRESHOLD (or triggered is true), FORTRESS
+# treats it as a threat and runs the full intrusion response: zip + Recycle
+# Bin + (optional) email, and the red alert on the laptop HUD.
+# ============================================================
+
+VIBRATION_THRESHOLD = 600      # analog units; tune to your sensor + mounting
+VIBRATION_COOLDOWN = 15        # seconds between vibration threat backups
+VIBRATION_SUSTAIN = 2          # readings over threshold needed (ignore a single bump)
+
+vibration_status = {"level": 0.0, "last_level": 0.0, "over": 0, "last_alert": 0.0,
+                    "armed": True}
+
+
+@app.route("/vibration", methods=["POST"])
+def vibration():
+    """Receive a vibration reading from the sensor and raise a threat if high."""
+    data = request.get_json(silent=True) or {}
+    try:
+        level = float(data.get("level", 0))
+    except (TypeError, ValueError):
+        level = 0.0
+    digital = bool(data.get("triggered"))
+
+    vibration_status["last_level"] = level
+    vibration_status["level"] = level
+    high = digital or level >= VIBRATION_THRESHOLD
+
+    if not vibration_status["armed"]:
+        return jsonify({"ok": True, "threat": False, "armed": False, "level": level})
+
+    # Require a couple of high readings in a row so one knock isn't a threat
+    # (a digital pulse counts immediately — the sensor already debounced it).
+    vibration_status["over"] = vibration_status["over"] + 1 if high else 0
+    threat = digital or vibration_status["over"] >= VIBRATION_SUSTAIN
+
+    if threat:
+        now = time.time()
+        if now - vibration_status["last_alert"] >= VIBRATION_COOLDOWN:
+            vibration_status["last_alert"] = now
+            vibration_status["over"] = 0
+            print(f"[FORTRESS] VIBRATION THREAT: level {level}"
+                  + (" (digital trigger)" if digital else ""))
+            trigger_backup("VIBRATION THREAT DETECTED",
+                           f"vibration level {level:.0f}" + (" (digital)" if digital else ""))
+        return jsonify({"ok": True, "threat": True, "armed": True, "level": level})
+
+    return jsonify({"ok": True, "threat": False, "armed": True, "level": level})
+
+
+@app.route("/vibration_status", methods=["GET"])
+def get_vibration_status():
+    # Laptop HUD can read the live level to show a tamper meter.
+    return jsonify({"level": vibration_status["level"],
+                    "threshold": VIBRATION_THRESHOLD,
+                    "armed": vibration_status["armed"]})
+
+
+@app.route("/vibration_arm", methods=["POST"])
+def set_vibration_arm():
+    # Arm/disarm the sensor (e.g. disarm while legitimately moving the box).
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return jsonify({"error": "local only"}), 403
+    data = request.get_json(silent=True) or {}
+    vibration_status["armed"] = bool(data.get("armed", True))
+    vibration_status["over"] = 0
+    print("[FORTRESS] vibration sensor", "ARMED" if vibration_status["armed"] else "DISARMED")
+    return jsonify({"armed": vibration_status["armed"]})
+
+
 
 # ============================================================
 # HTML
