@@ -1489,14 +1489,52 @@ def run_palm_verification():
 
 
 # ============================================================
-# QR CARD VERIFICATION — laptop webcam, demo-only
-# The QR is NOT decoded or checked. The scan animation always
-# completes; a QR in view just makes the progress run faster.
+# QR CARD VERIFICATION — laptop webcam, REAL decode + match
+# The QR is decoded and checked against fortress_enrolled_cards.json.
+# Only an enrolled card id is accepted; an unknown card is denied.
 # ============================================================
 
 QR_WINDOW_NAME = "FORTRESS - QR Verification"
-DEMO_CARD_OWNER = "VISHNU VARDHAN"
+DEMO_CARD_OWNER = "VISHNU VARDHAN"   # shown only if the enrolled file is missing
 DEMO_CARD_ID = "FRT-V001"
+
+# A matched card is remembered so the controller can show the real owner.
+QR_MATCHED = {"id": "", "owner": ""}
+QR_SCAN_TIMEOUT = 25.0               # seconds before the scan gives up
+QR_CARD_ID_RE = re.compile(r"^FRT-[A-Z][A-Z0-9]{2,15}$")
+
+
+def load_enrolled_cards():
+    """Return {card_id: owner} from fortress_enrolled_cards.json, or {}."""
+    import json
+    for folder in (CURRENT_FOLDER, os.path.join(CURRENT_FOLDER, "NEXUS")):
+        path = os.path.join(folder, "fortress_enrolled_cards.json")
+        if os.path.isfile(path):
+            try:
+                data = json.loads(open(path, "r", encoding="utf-8").read())
+                cards = data.get("cards", {})
+                return {str(k).upper(): str(v) for k, v in cards.items()}
+            except Exception as exc:
+                print("Enrolled-cards file is invalid:", exc)
+                return {}
+    return {}
+
+
+def parse_card_payload(payload):
+    """Accept 'FORTRESS | FRT-V001 | OWNER' or a bare 'FRT-V001'. Return the
+    card id (upper-case) or None."""
+    if not payload:
+        return None
+    text = payload.strip()
+    if "|" in text:
+        parts = [p.strip() for p in text.split("|")]
+        # Find the part that looks like a card id.
+        for p in parts:
+            if QR_CARD_ID_RE.fullmatch(p.upper()):
+                return p.upper()
+        return None
+    cid = text.upper()
+    return cid if QR_CARD_ID_RE.fullmatch(cid) else None
 
 
 def draw_qr_scan_overlay(frame, progress, status, qr_points, now):
@@ -1548,9 +1586,16 @@ def draw_qr_scan_overlay(frame, progress, status, qr_points, now):
 
 def run_qr_verification():
     """
-    Show the QR scanning animation on the laptop webcam.
-    Returns "VERIFIED", "CANCELLED" (Q pressed) or "ERROR: <reason>".
+    Decode a FORTRESS card QR on the laptop webcam and match it against the
+    enrolled cards. Returns:
+      "VERIFIED"  an enrolled card was read (QR_MATCHED holds id + owner),
+      "MISMATCH"  a QR was read but the card is not enrolled,
+      "CANCELLED" (Q pressed / timed out with no card),
+      "ERROR: <reason>".
     """
+    QR_MATCHED["id"] = QR_MATCHED["owner"] = ""
+    enrolled = load_enrolled_cards()
+
     camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
     if not camera.isOpened():
         camera = cv2.VideoCapture(0)
@@ -1558,62 +1603,95 @@ def run_qr_verification():
         return "ERROR: could not open webcam"
 
     detector = cv2.QRCodeDetector()
-    stages = [
-        (0.00, "SEARCHING FOR FORTRESS QR..."),
-        (0.25, "QR PATTERN ACQUIRED"),
-        (0.50, "DECODING SECURE PAYLOAD..."),
-        (0.75, "MATCHING ENROLLED CARD DATABASE..."),
-    ]
-    progress = 0.0
-    qr_points = None
-    last = time.time()
+    start = time.time()
+    status = "SHOW THE FORTRESS CARD QR"
+    last_seen_id = None
 
     try:
         while True:
             ret, frame = camera.read()
             if not ret:
                 return "ERROR: camera frame unavailable"
-
             now = time.time()
-            dt, last = now - last, now
 
             qr_points = None
+            payload = ""
             try:
-                found, points = detector.detect(frame)
-                if found and points is not None:
+                payload, points, _ = detector.detectAndDecode(frame)
+                if points is not None:
                     qr_points = points
             except cv2.error:
                 pass
 
-            # ~3 s with a QR in view, ~8 s without one; it always finishes.
-            progress += dt * (0.33 if qr_points is not None else 0.12)
-            status = [text for start, text in stages if progress >= start][-1]
+            if payload:
+                card_id = parse_card_payload(payload)
+                if card_id is None:
+                    status = "QR SEEN — NOT A FORTRESS CARD"
+                elif not enrolled:
+                    # No enrolled file: accept any valid FORTRESS card id, but
+                    # make clear this is unconfigured (demo fallback).
+                    status = f"{card_id} ACCEPTED (no enrolled list)"
+                    QR_MATCHED["id"] = card_id
+                    QR_MATCHED["owner"] = DEMO_CARD_OWNER
+                    _qr_show_result(camera, detector, True, card_id, QR_MATCHED["owner"])
+                    return "VERIFIED"
+                elif card_id in enrolled:
+                    owner = enrolled[card_id]
+                    QR_MATCHED["id"] = card_id
+                    QR_MATCHED["owner"] = owner
+                    _qr_show_result(camera, detector, True, card_id, owner)
+                    return "VERIFIED"
+                else:
+                    last_seen_id = card_id
+                    status = f"{card_id} — CARD NOT ENROLLED"
+                    _qr_show_result(camera, detector, False, card_id, "")
+                    return "MISMATCH"
 
-            if progress >= 1.0:
-                end = time.time() + 1.8
-                while time.time() < end:
-                    ret, frame = camera.read()
-                    if not ret:
-                        break
-                    draw_qr_scan_overlay(frame, 1.0, "QR VERIFIED", qr_points, time.time())
-                    h, w = frame.shape[:2]
-                    cv2.putText(frame, "ACCESS GRANTED", (w // 2 - 150, h // 2),
-                                cv2.FONT_HERSHEY_SIMPLEX, 1.1, (160, 230, 22), 3)
-                    cv2.putText(frame, f"{DEMO_CARD_ID} // {DEMO_CARD_OWNER}", (w // 2 - 150, h // 2 + 40),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 247, 234), 2)
-                    cv2.imshow(QR_WINDOW_NAME, frame)
-                    cv2.waitKey(30)
-                return "VERIFIED"
-
-            draw_qr_scan_overlay(frame, progress, status, qr_points, now)
+            draw_qr_scan_overlay(frame, min((now - start) / QR_SCAN_TIMEOUT, 0.95),
+                                 status, qr_points, now)
             cv2.imshow(QR_WINDOW_NAME, frame)
 
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("q"):
+                return "CANCELLED"
+            if now - start >= QR_SCAN_TIMEOUT:
                 return "CANCELLED"
 
     finally:
         camera.release()
         cv2.destroyAllWindows()
+
+
+def _qr_show_result(camera, detector, ok, card_id, owner):
+    """Hold the result on screen for ~1.8 s."""
+    green, red = (160, 230, 22), (60, 70, 255)
+    end = time.time() + 1.8
+    while time.time() < end:
+        ret, frame = camera.read()
+        if not ret:
+            break
+        qr_points = None
+        try:
+            _, points, _ = detector.detectAndDecode(frame)
+            if points is not None:
+                qr_points = points
+        except cv2.error:
+            pass
+        draw_qr_scan_overlay(frame, 1.0, "CARD VERIFIED" if ok else "CARD NOT ENROLLED",
+                             qr_points, time.time())
+        h, w = frame.shape[:2]
+        if ok:
+            cv2.putText(frame, "ACCESS GRANTED", (w // 2 - 150, h // 2),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.1, green, 3)
+            cv2.putText(frame, f"{card_id} // {owner}", (w // 2 - 150, h // 2 + 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 247, 234), 2)
+        else:
+            cv2.putText(frame, "CARD NOT ENROLLED", (w // 2 - 170, h // 2),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, red, 3)
+            cv2.putText(frame, f"{card_id} is not authorized", (w // 2 - 170, h // 2 + 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 247, 234), 2)
+        cv2.imshow(QR_WINDOW_NAME, frame)
+        cv2.waitKey(30)
 
 
 def describe_ai_error(error):
@@ -4332,13 +4410,16 @@ $synth.Dispose()
         print("QR VERIFICATION RESULT:", result)
 
         if result == "VERIFIED":
-            notify_controller("/card_verified")
+            # Tell the controller which enrolled card matched, so it shows the
+            # real owner (not a hardcoded demo name).
+            notify_controller("/card_verified",
+                              {"card_id": QR_MATCHED.get("id", ""),
+                               "owner": QR_MATCHED.get("owner", "")})
         else:
-            message = (
-                "QR VERIFICATION CANCELLED"
-                if result == "CANCELLED"
-                else f"QR SCAN {result.upper()}"
-            )
+            message = {
+                "CANCELLED": "QR VERIFICATION CANCELLED",
+                "MISMATCH": "CARD NOT ENROLLED // ACCESS DENIED",
+            }.get(result, f"QR SCAN {result.upper()}")
             try:
                 requests.post(
                     CONTROLLER_URL + "/card_denied",

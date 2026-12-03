@@ -2332,10 +2332,15 @@ def card_verified():
     if not state.get("password_verified"):
         state["message"] = "PHONE PIN VERIFICATION REQUIRED"
         return jsonify(state), 403
+    # The HUD decoded and matched a real enrolled card; use its id + owner.
+    data = request.get_json(silent=True) or {}
+    card_id = str(data.get("card_id") or DEMO_CARD_ID)
+    owner = str(data.get("owner") or DEMO_CARD_OWNER)
+    record_success("password")   # card stage reached means the PIN held
     state.update(security_code="VERIFIED", security_code_verified=True,
-                 card_owner=DEMO_CARD_OWNER, card_id=DEMO_CARD_ID, vault="LOCKED",
+                 card_owner=owner, card_id=card_id, vault="LOCKED",
                  sequence="PENDING",
-                 message=f"QR VERIFIED // {DEMO_CARD_OWNER}")
+                 message=f"QR VERIFIED // {owner}")
     return jsonify(state)
 
 

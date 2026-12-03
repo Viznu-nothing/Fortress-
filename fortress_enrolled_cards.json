@@ -1,0 +1,7 @@
+{
+  "_comment": "FORTRESS enrolled cards. The QR on each card encodes 'FORTRESS | <id> | <owner>'. Only ids listed here are accepted. Edit to match your printed cards.",
+  "cards": {
+    "FRT-V001": "VISHNU VARDHAN",
+    "FRT-A001": "AHSAN"
+  }
+}
