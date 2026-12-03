@@ -14,9 +14,18 @@ import pyttsx3
 import numpy as np
 import cv2
 
-from google import genai
-from google.genai import types as genai_types
 from datetime import datetime
+
+# NEXUS's own brain: offline-first, online-optional. The online side (Gemini,
+# OpenAI or a local Ollama) is detected and used by nexus_brain itself only
+# when available, so the HUD no longer imports or depends on any cloud SDK.
+try:
+    from nexus_brain import NexusBrain
+    _HAS_NEXUS_BRAIN = True
+except Exception as _brain_exc:
+    print("NEXUS brain not found (nexus_brain.py):", _brain_exc)
+    NexusBrain = None
+    _HAS_NEXUS_BRAIN = False
 
 
 # ============================================================
@@ -325,10 +334,10 @@ def load_nexus_knowledge():
 
 NEXUS_KNOWLEDGE = load_nexus_knowledge()
 
-# Report the Gemini key situation at startup so a missing key is obvious.
-if get_gemini_key(verbose=True) is None:
-    print("NEXUS AI: starting WITHOUT a Gemini key - the assistant will say so"
-          " until gemini_key.txt is added. Everything else still works.")
+# NEXUS now runs on its own brain (nexus_brain.py): offline-first, with an
+# optional online model only if one is configured. No Gemini key is required.
+# The Gemini helper functions above are kept only as an optional online
+# backend that nexus_brain may use; nothing here calls them at startup.
 
 
 # ============================================================
@@ -1734,6 +1743,22 @@ class FortressHUD:
         self.voice_enabled = True
         self.voice_busy = False
         self.voice_thread_started = False
+
+        # ====================================================
+        # NEXUS BRAIN (our own AI — offline-first, online-optional)
+        # ====================================================
+
+        if _HAS_NEXUS_BRAIN:
+            # The brain reads the HUD's live `state` dict and the knowledge
+            # files; it answers offline and uses an online model only if one
+            # is configured and reachable.
+            self.nexus = NexusBrain(
+                state_provider=lambda: state,
+                events_provider=lambda: events,
+            )
+            print(self.nexus.status())
+        else:
+            self.nexus = None
 
         # ====================================================
         # FACE VERIFICATION (laptop webcam)
@@ -3365,36 +3390,18 @@ Respond as NEXUS.
         message
     ):
 
-        prompt = self.build_nexus_prompt(
-            message
-        )
+        # NEXUS answers with its own brain: offline by default (live FORTRESS
+        # state + knowledge), and an online model only when nexus_brain finds
+        # one reachable. It never throws and never goes silent.
+        if self.nexus is not None:
+            try:
+                answer = self.nexus.ask(message)
+                if answer:
+                    return answer
+            except Exception as error:
+                print("NEXUS brain error:", type(error).__name__, error)
 
-        try:
-
-            answer = ask_gemini(
-                prompt
-            )
-
-            if not answer:
-
-                answer = (
-                    "NEXUS could not generate a response."
-                )
-
-            return answer
-
-        except Exception as error:
-
-            print(
-                "NEXUS Gemini error:",
-                type(error).__name__,
-                error
-            )
-
-            return (
-                "NEXUS AI connection unavailable: "
-                + describe_ai_error(error)
-            )
+        return "NEXUS is online. Ask about the FORTRESS status or any verification layer."
 
     # ========================================================
     # NEXUS — TEXT CHAT
@@ -4668,6 +4675,22 @@ $synth.Dispose()
     # AUTHENTICATION STATE
     # ========================================================
 
+    def nexus_narrate(self, layer, result, extra=""):
+        """Speak + show one line of live defense narration, and log the event
+        for the brain's anomaly detection. Never blocks the Tk loop."""
+        if self.nexus is None:
+            return
+        try:
+            self.nexus.note_access(layer, result)
+        except Exception:
+            pass
+        try:
+            line = self.nexus.narrate(layer, result, extra)
+        except Exception:
+            return
+        self.add_chat_message("NEXUS", line, CYAN if result not in ("FAILED", "DENIED", "THREAT") else RED)
+        threading.Thread(target=self.speak_answer, args=(line,), daemon=True).start()
+
     def face_pass(self):
 
         state["FACE VERIFICATION"] = "PASSED"
@@ -4681,6 +4704,7 @@ $synth.Dispose()
 
         events.append((datetime.now().strftime("%H:%M:%S"), "FACE VERIFICATION", "PASSED"))
         self.request_rebuild()
+        self.nexus_narrate("FACE", "VERIFIED")
 
     def palm_pass(self):
 
@@ -4690,6 +4714,7 @@ $synth.Dispose()
 
         events.append((datetime.now().strftime("%H:%M:%S"), "PALM VERIFICATION", "PASSED"))
         self.request_rebuild()
+        self.nexus_narrate("PALM", "VERIFIED")
 
     def password_pass(self):
 
@@ -4698,6 +4723,7 @@ $synth.Dispose()
 
         events.append((datetime.now().strftime("%H:%M:%S"), "PHONE PIN", "PASSED"))
         self.request_rebuild()
+        self.nexus_narrate("PHONE PIN", "VERIFIED")
 
     def code_pass(self):
 
@@ -4705,6 +4731,7 @@ $synth.Dispose()
 
         events.append((datetime.now().strftime("%H:%M:%S"), "CARD VERIFICATION", "PASSED"))
         self.request_rebuild()
+        self.nexus_narrate("CARD", "VERIFIED")
 
         # Flash the sequence once the HUD has redrawn.
         self.root.after(600, self.flash_sequence)
